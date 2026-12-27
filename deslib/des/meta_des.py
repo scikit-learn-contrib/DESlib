@@ -502,8 +502,15 @@ class METADES(BaseDES):
                                                np.linspace(0.1, 1, 10))
 
         # Get the probability for class 1 (Competent)
-        competences = self.meta_classifier_.predict_proba(
-            meta_feature_vectors)[:, 1]
+        meta_proba = self.meta_classifier_.predict_proba(meta_feature_vectors)
+        meta_classes = np.atleast_1d(
+            getattr(self.meta_classifier_, "classes_", [0, 1])).tolist()
+        if meta_classes == [0]:
+            competences = np.zeros_like(meta_proba[:, 0])
+        else:
+            # Keep the legacy column convention when class metadata is absent.
+            class_index = meta_classes.index(1) if 1 in meta_classes else 1
+            competences = meta_proba[:, class_index]
 
         # Reshape the array from 1D [n_samples x n_classifiers]
         # to 2D [n_samples, n_classifiers]

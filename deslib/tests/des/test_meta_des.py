@@ -5,6 +5,7 @@ import pytest
 from sklearn.linear_model import Perceptron
 from sklearn.naive_bayes import GaussianNB
 from sklearn.svm import SVC
+from sklearn.tree import DecisionTreeClassifier
 from sklearn.utils.estimator_checks import check_estimator
 from sklearn.utils.validation import check_is_fitted
 
@@ -183,6 +184,66 @@ def test_estimate_competence_batch(example_estimate_competence,
     competences = meta_test.estimate_competence_from_proba(query, nn,
                                                            probabilities)
     assert np.array_equal(competences, expected)
+
+
+@pytest.mark.parametrize('classes', [
+    [False], [True], [0, 1], [1, 0], None, ['incompetent', 'competent']])
+def test_estimate_competence_class_columns(classes):
+    meta = METADES()
+    meta.n_classifiers_ = 2
+    classifier = MagicMock(spec=['predict_proba'])
+    if classes is not None:
+        classifier.classes_ = np.asarray(classes)
+    probabilities = np.array([[0.2, 0.8], [0.5, 0.5],
+                              [0.9, 0.1], [0.6, 0.4]])
+    expected = np.array([[0.8, 0.5], [0.1, 0.4]])
+    if classes == [False] or classes == [True]:
+        probabilities = np.ones((4, 1))
+        expected = np.full((2, 2), float(classes[0]))
+    elif classes == [1, 0]:
+        probabilities = probabilities[:, ::-1]
+    classifier.predict_proba.return_value = probabilities
+    meta.meta_classifier_ = classifier
+    meta._get_similar_out_profiles = MagicMock(return_value=(None, None))
+    meta.compute_meta_features = MagicMock(return_value=np.ones((4, 1)))
+
+    actual = meta.estimate_competence_from_proba(None, None)
+
+    np.testing.assert_allclose(actual, expected)
+
+
+@pytest.mark.parametrize('competent', [False, True])
+def test_predict_with_single_class_meta_classifier(competent):
+    rng = np.random.RandomState(17)
+    y = np.repeat([0, 1], 12)
+    centers = (2 * y - 1)[:, None] * np.array([[1.5, 1.8]])
+    X_pool = centers + rng.uniform(-0.35, 0.35, size=(24, 2))
+    X_dsel = centers + rng.uniform(-0.35, 0.35, size=(24, 2))
+    query = np.array([[1.5, -1.5], [-1.5, 1.5],
+                      [1.5, 1.5], [-1.5, -1.5]])
+    pool = [DecisionTreeClassifier(max_depth=1, max_features=1,
+                                   random_state=seed).fit(X_pool, y)
+            for seed in [0, 1, 2]]
+    target = y if competent else 1 - y
+    meta = METADES(pool, n_jobs=1).fit(X_dsel, target)
+    np.testing.assert_array_equal(meta.meta_classifier_.classes_, [competent])
+    _, neighbors = meta.get_competence_region(query[:2])
+    probabilities = np.stack([clf.predict_proba(query[:2]) for clf in pool],
+                             axis=1)
+    competences = meta.estimate_competence_from_proba(neighbors, probabilities)
+    np.testing.assert_allclose(competences,
+                               np.full((2, 3), float(competent)))
+    assert meta.select(competences).all()
+
+    predictions = np.column_stack([clf.predict(query) for clf in pool])
+    expected_proba = np.column_stack([
+        np.mean(predictions == label, axis=1) for label in [0, 1]])
+    expected_labels = np.argmax(expected_proba, axis=1)
+    np.testing.assert_allclose(meta.predict_proba(query), expected_proba)
+    np.testing.assert_allclose(meta.predict_proba(query[:1]),
+                               expected_proba[:1])
+    np.testing.assert_array_equal(meta.predict(query), expected_labels)
+    assert meta.score(query, expected_labels) == 1.
 
 
 # Test select passing a single sample
